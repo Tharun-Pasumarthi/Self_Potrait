@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cormorant Garamond', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #050505;
+    color: #fff8f2;
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-sans-clean {
+  font-family: var(--font-sans);
+}
+
+.ambient-backdrop {
+  background:
+    radial-gradient(circle at 50% 48%, rgba(44, 16, 48, 0.28) 0%, rgba(16, 12, 24, 0.22) 38%, rgba(5, 5, 5, 0.96) 76%, #050505 100%);
+}
+
+.text-glow-soft {
+  text-shadow:
+    0 0 18px rgba(255, 143, 177, 0.28),
+    0 0 42px rgba(181, 123, 255, 0.16);
+}
+
+.text-glow-gold {
+  text-shadow:
+    0 0 22px rgba(245, 208, 138, 0.34),
+    0 0 48px rgba(232, 74, 159, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
