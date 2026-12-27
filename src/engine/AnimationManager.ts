@@ -14,7 +14,7 @@ export interface SceneSnapshot {
 
 export const SCENE_DURATIONS: Record<SceneId, number> = {
   intro: 10.5,
-  portrait: 19.0,
+  portrait: 16.0,
 };
 
 export const SCENE_ORDER: readonly SceneId[] = ['intro', 'portrait'];
