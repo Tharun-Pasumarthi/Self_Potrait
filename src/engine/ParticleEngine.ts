@@ -1,5 +1,6 @@
 import { Person, createSeededRng } from '../data/names';
 import { SceneSnapshot } from './AnimationManager';
+import { FaceRegion, computeFaceZoom } from './FaceDetector';
 import {
   NameOccurrence,
   PortraitBuilder,
@@ -42,20 +43,58 @@ const MACRO_PALETTE: ReadonlyArray<[number, number, number]> = [
   [255, 244, 232], // Warm white
 ];
 
-export function computePortraitCamera(t: number): PortraitCameraState {
+export const DEFAULT_FACE_REGION: FaceRegion = {
+  cx: 0.23,
+  cy: 0.28,
+  width: 0.21,
+  height: 0.25,
+  confidence: 0.85,
+  source: 'heuristic',
+};
+
+export function computePortraitCamera(
+  t: number,
+  faceOrFaces: FaceRegion | readonly FaceRegion[] = DEFAULT_FACE_REGION,
+): PortraitCameraState {
   const clamped = Math.min(1, Math.max(0, t));
+  const rawList = Array.isArray(faceOrFaces) ? faceOrFaces : [faceOrFaces];
+  const faces: readonly FaceRegion[] = rawList.length > 0 ? rawList : [DEFAULT_FACE_REGION];
+  const firstFace = faces[0];
+  const macroNx = Math.min(0.92, Math.max(0.08, firstFace.cx));
+  const macroNy = Math.min(0.92, Math.max(0.08, firstFace.cy + firstFace.height * 0.14));
 
   const keyframes: Array<[number, number, number, number, number, string]> = [
-    [0.0, 22.0, 0.22, 0.36, 0, 'MACRO ZOOM OUT'],
-    [0.27, 1.0, 0.5, 0.5, 0, 'FULL PORTRAIT'],
-    [0.4, 1.0, 0.5, 0.5, 0, 'FULL PORTRAIT'],
-    [0.5, 3.0, 0.24, 0.14, 1, 'SPOTLIGHT · HAIR'],
-    [0.6, 3.2, 0.22, 0.28, 1, 'SPOTLIGHT · GLASSES'],
-    [0.7, 3.2, 0.21, 0.38, 1, 'SPOTLIGHT · SMILE'],
-    [0.79, 2.5, 0.52, 0.72, 1, 'SPOTLIGHT · JACKET'],
-    [0.88, 1.0, 0.5, 0.5, 0, 'ONE FAMILY'],
-    [1.0, 1.0, 0.5, 0.5, 0, 'ONE FAMILY'],
+    [0.0, 22.0, macroNx, macroNy, 0, 'NAMES · MACRO'],
   ];
+
+  if (faces.length === 1) {
+    const faceZoom = computeFaceZoom(firstFace);
+    keyframes.push(
+      [0.34, faceZoom, firstFace.cx, firstFace.cy, 1, 'FACE REVEAL'],
+      [0.54, Math.max(2.1, faceZoom * 0.94), firstFace.cx, firstFace.cy, 1, 'FACE FOCUS'],
+    );
+  } else {
+    // Group photo tour: smoothly zoom & pan from face 1 through face N
+    const startT = 0.24;
+    const endT = 0.68;
+    const span = endT - startT;
+    const seg = span / faces.length;
+    faces.forEach((face, i) => {
+      const fZoom = Math.min(4.8, Math.max(2.4, computeFaceZoom(face)));
+      const arrive = startT + i * seg;
+      const holdEnd = arrive + seg * 0.55;
+      const label = `FACE ${i + 1}/${faces.length}`;
+      keyframes.push(
+        [arrive, fZoom, face.cx, face.cy, 1, label],
+        [holdEnd, Math.max(2.2, fZoom * 0.95), face.cx, face.cy, 1, label],
+      );
+    });
+  }
+
+  keyframes.push(
+    [0.84, 1.0, 0.5, 0.5, 0, 'FULL PORTRAIT'],
+    [1.0, 1.0, 0.5, 0.5, 0, 'ONE FAMILY'],
+  );
 
   let idx = 0;
   while (idx < keyframes.length - 2 && clamped > keyframes[idx + 1][0]) {
@@ -109,14 +148,27 @@ export class ParticleEngine {
 
   // Live camera smoothing state (supports smooth fly-to during name search)
   private camZoom = 22.0;
-  private camFocusNx = 0.22;
-  private camFocusNy = 0.36;
+  private camFocusNx = DEFAULT_FACE_REGION.cx;
+  private camFocusNy = DEFAULT_FACE_REGION.cy + DEFAULT_FACE_REGION.height * 0.14;
 
   // Name search highlight state
   private searchPersonIdx: number | null = null;
   private searchOccurrenceIdx = 0;
   private searchOccurrences: NameOccurrence[] = [];
   private onSearchMatchCount?: (count: number) => void;
+  private onPortraitMeta?: (meta: {
+    face: FaceRegion;
+    faces: FaceRegion[];
+    glyphCount: number;
+  }) => void;
+
+  // Free-explore (pinch-to-zoom & drag pan) state
+  private freeExplore = false;
+  private freeZoom = 1.0;
+  private freeFocusNx = 0.5;
+  private freeFocusNy = 0.5;
+  private onFreeExploreChange?: (active: boolean) => void;
+  private recordingMode = false;
 
   constructor(canvas: HTMLCanvasElement, peopleList: readonly Person[], portraitImage?: string) {
     this.canvas = canvas;
@@ -147,6 +199,140 @@ export class ParticleEngine {
     this.onSearchMatchCount = cb;
   }
 
+  public setOnPortraitMeta(
+    cb: (meta: { face: FaceRegion; faces: FaceRegion[]; glyphCount: number }) => void,
+  ): void {
+    this.onPortraitMeta = cb;
+    if (this.portraitData) {
+      cb({
+        face: this.portraitData.face,
+        faces: this.portraitData.faces,
+        glyphCount: this.portraitData.glyphs.count,
+      });
+    }
+  }
+
+  public setOnFreeExploreChange(cb: (active: boolean) => void): void {
+    this.onFreeExploreChange = cb;
+  }
+
+  public setRecordingMode(active: boolean): void {
+    this.recordingMode = active;
+    if (active) {
+      this.pointerActive = false;
+      this.exitFreeExplore();
+    }
+  }
+
+  public isFreeExplore(): boolean {
+    return this.freeExplore;
+  }
+
+  public getPortraitRenderData(): PortraitRenderData | null {
+    return this.portraitData;
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  private clampFocus(nx: number, ny: number, zoom: number): [number, number] {
+    if (zoom <= 1.02) return [0.5, 0.5];
+    const pad = 0.48 / zoom;
+    const minCoord = Math.min(0.45, pad * 0.65);
+    const maxCoord = Math.max(0.55, 1 - pad * 0.65);
+    return [
+      Math.min(maxCoord, Math.max(minCoord, nx)),
+      Math.min(maxCoord, Math.max(minCoord, ny)),
+    ];
+  }
+
+  private enterFreeExploreIfNeeded(): void {
+    if (!this.freeExplore) {
+      this.freeExplore = true;
+      this.freeZoom = this.camZoom;
+      this.freeFocusNx = this.camFocusNx;
+      this.freeFocusNy = this.camFocusNy;
+      this.onFreeExploreChange?.(true);
+    }
+  }
+
+  public zoomAtScreenPoint(factor: number, clientX: number, clientY: number): void {
+    if (!this.portraitData) return;
+    this.enterFreeExploreIfNeeded();
+
+    const { bounds } = this.portraitData;
+    const stageCx = bounds.x + bounds.width * 0.5;
+    const stageCy = bounds.y + bounds.height * 0.5;
+
+    const oldZoom = this.freeZoom;
+    const nextZoom = Math.min(24.0, Math.max(1.0, oldZoom * factor));
+    if (Math.abs(nextZoom - oldZoom) < 0.0001) return;
+
+    // Image normalized point currently under the cursor/pinch midpoint
+    const nxUnder =
+      (this.freeFocusNx * bounds.width + (clientX - stageCx) / oldZoom) /
+      bounds.width;
+    const nyUnder =
+      (this.freeFocusNy * bounds.height + (clientY - stageCy) / oldZoom) /
+      bounds.height;
+
+    const rawFocusNx = nxUnder - (clientX - stageCx) / (nextZoom * bounds.width);
+    const rawFocusNy = nyUnder - (clientY - stageCy) / (nextZoom * bounds.height);
+    const [clampedX, clampedY] = this.clampFocus(rawFocusNx, rawFocusNy, nextZoom);
+
+    this.freeZoom = nextZoom;
+    this.freeFocusNx = clampedX;
+    this.freeFocusNy = clampedY;
+  }
+
+  public panByScreenDelta(dxPx: number, dyPx: number): void {
+    if (!this.portraitData) return;
+    this.enterFreeExploreIfNeeded();
+
+    const { bounds } = this.portraitData;
+    const nextNx = this.freeFocusNx - dxPx / (this.freeZoom * bounds.width);
+    const nextNy = this.freeFocusNy - dyPx / (this.freeZoom * bounds.height);
+    const [clampedX, clampedY] = this.clampFocus(nextNx, nextNy, this.freeZoom);
+    this.freeFocusNx = clampedX;
+    this.freeFocusNy = clampedY;
+  }
+
+  public toggleZoomAtPoint(clientX: number, clientY: number): void {
+    if (!this.portraitData) return;
+    if (this.freeExplore && this.freeZoom > 1.8) {
+      this.freeZoom = 1.0;
+      this.freeFocusNx = 0.5;
+      this.freeFocusNy = 0.5;
+      return;
+    }
+
+    const { bounds } = this.portraitData;
+    const stageCx = bounds.x + bounds.width * 0.5;
+    const stageCy = bounds.y + bounds.height * 0.5;
+    const baseZoom = this.freeExplore ? this.freeZoom : this.camZoom;
+    const baseFx = this.freeExplore ? this.freeFocusNx : this.camFocusNx;
+    const baseFy = this.freeExplore ? this.freeFocusNy : this.camFocusNy;
+
+    const targetNx = (baseFx * bounds.width + (clientX - stageCx) / baseZoom) / bounds.width;
+    const targetNy = (baseFy * bounds.height + (clientY - stageCy) / baseZoom) / bounds.height;
+    const nextZoom = 3.8;
+    const [clampedX, clampedY] = this.clampFocus(targetNx, targetNy, nextZoom);
+
+    this.freeExplore = true;
+    this.freeZoom = nextZoom;
+    this.freeFocusNx = clampedX;
+    this.freeFocusNy = clampedY;
+    this.onFreeExploreChange?.(true);
+  }
+
+  public exitFreeExplore(): void {
+    if (this.freeExplore) {
+      this.freeExplore = false;
+      this.onFreeExploreChange?.(false);
+    }
+  }
+
   public setReducedMotion(value: boolean): void {
     this.reducedMotion = value;
   }
@@ -161,7 +347,13 @@ export class ParticleEngine {
 
   public setPortraitImage(source?: string): void {
     void this.portraitBuilder.load(source).then(() => {
-      if (this.width > 0 && this.height > 0) this.refreshPortraitData();
+      if (this.width > 0 && this.height > 0) {
+        this.refreshPortraitData();
+        const face = this.portraitBuilder.getFace();
+        this.camZoom = 22.0;
+        this.camFocusNx = face.cx;
+        this.camFocusNy = Math.min(0.92, face.cy + face.height * 0.14);
+      }
     });
   }
 
@@ -171,6 +363,9 @@ export class ParticleEngine {
   ): void {
     this.searchPersonIdx = personIndex;
     this.searchOccurrenceIdx = occurrenceIndex;
+    if (personIndex !== null) {
+      this.exitFreeExplore();
+    }
     this.resolveSearchOccurrences();
   }
 
@@ -225,6 +420,13 @@ export class ParticleEngine {
       this.people,
       Math.max(200, this.people.length),
     );
+    if (this.portraitData) {
+      this.onPortraitMeta?.({
+        face: this.portraitData.face,
+        faces: this.portraitData.faces,
+        glyphCount: this.portraitData.glyphs.count,
+      });
+    }
     if (this.searchPersonIdx !== null) {
       this.resolveSearchOccurrences();
     }
@@ -253,18 +455,23 @@ export class ParticleEngine {
   }
 
   public reset(): void {
+    const face = this.portraitData?.face ?? this.portraitBuilder.getFace();
     this.camZoom = 22.0;
-    this.camFocusNx = 0.22;
-    this.camFocusNy = 0.36;
+    this.camFocusNx = face.cx;
+    this.camFocusNy = Math.min(0.92, face.cy + face.height * 0.14);
     this.searchPersonIdx = null;
     this.searchOccurrenceIdx = 0;
     this.searchOccurrences = [];
+    this.exitFreeExplore();
   }
 
   public updateAndRender(dt: number, snapshot: SceneSnapshot): void {
     const clampedDt = Math.min(dt, 0.05);
     const ctx = this.ctx;
-    ctx.clearRect(0, 0, this.width, this.height);
+
+    // Solid dark backdrop ensures video exports have a rich non-transparent background
+    ctx.fillStyle = '#050505';
+    ctx.fillRect(0, 0, this.width, this.height);
 
     this.renderStars(snapshot.totalElapsed);
 
@@ -301,10 +508,10 @@ export class ParticleEngine {
     }
     if (!this.portraitData) return;
 
-    const { bounds, canvas, glyphs } = this.portraitData;
-    const cam = computePortraitCamera(snapshot.portraitBuildProgress);
+    const { bounds, canvas, glyphs, faces } = this.portraitData;
+    const cam = computePortraitCamera(snapshot.portraitBuildProgress, faces);
 
-    // Target camera: either active searched friend's spot, or timeline camera
+    // Target camera: search override -> free-explore pinch/pan -> timeline camera
     const activeOccurrence =
       this.searchPersonIdx !== null && this.searchOccurrences.length > 0
         ? this.searchOccurrences[
@@ -312,11 +519,25 @@ export class ParticleEngine {
           ]
         : null;
 
-    const targetZoom = activeOccurrence ? (this.isCompact ? 3.2 : 3.8) : cam.zoom;
-    const targetNx = activeOccurrence ? activeOccurrence.nx : cam.focusNx;
-    const targetNy = activeOccurrence ? activeOccurrence.ny : cam.focusNy;
+    const targetZoom = activeOccurrence
+      ? (this.isCompact ? 3.2 : 3.8)
+      : this.freeExplore
+        ? this.freeZoom
+        : cam.zoom;
+    const targetNx = activeOccurrence
+      ? activeOccurrence.nx
+      : this.freeExplore
+        ? this.freeFocusNx
+        : cam.focusNx;
+    const targetNy = activeOccurrence
+      ? activeOccurrence.ny
+      : this.freeExplore
+        ? this.freeFocusNy
+        : cam.focusNy;
 
-    const smoothRate = this.reducedMotion ? 1 : Math.min(1, dt * 7.5);
+    const smoothRate = this.reducedMotion
+      ? 1
+      : Math.min(1, dt * (this.freeExplore ? 14 : 7.5));
     this.camZoom = Math.exp(
       Math.log(this.camZoom) +
         (Math.log(targetZoom) - Math.log(this.camZoom)) * smoothRate,
@@ -370,6 +591,7 @@ export class ParticleEngine {
 
     // Spotlight state (search override -> pointer -> timeline spotlight)
     const pointerInCanvas =
+      !this.recordingMode &&
       this.pointerActive &&
       this.pointerX >= 0 &&
       this.pointerX <= this.width &&
@@ -377,8 +599,8 @@ export class ParticleEngine {
       this.pointerY <= this.height;
     const spotActive =
       Boolean(activeOccurrence) ||
-      (cam.spotActive && zoom > 1.35) ||
-      (pointerInCanvas && zoom <= 4.5);
+      (!this.freeExplore && cam.spotActive && zoom > 1.35) ||
+      (pointerInCanvas && zoom <= 8.5);
 
     const spotSx = activeOccurrence
       ? stageCx + (activeOccurrence.nx * bounds.width - fx) * zoom
@@ -560,7 +782,7 @@ export class ParticleEngine {
 
       const person = this.people[closestPersonIdx];
       if (person) {
-        this.renderSpotlightPill(ctx, spotSx, spotSy, `FAMILY · ${person.name}`);
+        this.renderSpotlightPill(ctx, spotSx, spotSy, person.name);
       }
     }
 
