@@ -8,10 +8,14 @@ export interface PngExportResult {
 
 export interface VideoExportOptions {
   durationMs?: number;
+  maxDurationMs?: number;
+  endHoldMs?: number;
   fps?: number;
   bitrate?: number;
   title?: string;
   signal?: AbortSignal;
+  /** Optional callback returning current animation progress in [0, 1]. */
+  getProgress?: () => number;
   onProgress?: (progress: number) => void;
 }
 
@@ -164,7 +168,9 @@ export async function recordPortraitVideo(
     throw new Error('No supported video encoder found in this browser.');
   }
 
-  const durationMs = options.durationMs ?? 12_000;
+  const durationMs = options.durationMs ?? 16_000;
+  const maxDurationMs = options.maxDurationMs ?? 45_000;
+  const endHoldMs = options.endHoldMs ?? 1_800;
   const fps = options.fps ?? 30;
   const bitrate = options.bitrate ?? 6_000_000;
   const title = options.title ?? 'one-unforgettable-journey';
@@ -191,6 +197,7 @@ export async function recordPortraitVideo(
 
   recorder.start(250);
   const startTime = performance.now();
+  let endHoldStart: number | null = null;
 
   let cancelled = false;
   const abortHandler = () => {
@@ -207,14 +214,38 @@ export async function recordPortraitVideo(
         resolve();
         return;
       }
-      const elapsed = performance.now() - startTime;
-      const progress = Math.min(1, elapsed / durationMs);
-      options.onProgress?.(progress);
-      if (progress >= 1) {
-        resolve();
+
+      const now = performance.now();
+      const elapsed = now - startTime;
+
+      if (options.getProgress) {
+        const animProgress = Math.min(1, Math.max(0, options.getProgress()));
+        if (animProgress >= 0.992) {
+          if (endHoldStart === null) endHoldStart = now;
+          const holdFrac = Math.min(1, (now - endHoldStart) / Math.max(1, endHoldMs));
+          options.onProgress?.(0.92 + holdFrac * 0.08);
+          if (holdFrac >= 1) {
+            resolve();
+            return;
+          }
+        } else {
+          options.onProgress?.(animProgress * 0.92);
+        }
+
+        if (elapsed >= maxDurationMs) {
+          resolve();
+          return;
+        }
       } else {
-        window.requestAnimationFrame(tick);
+        const progress = Math.min(1, elapsed / durationMs);
+        options.onProgress?.(progress);
+        if (progress >= 1) {
+          resolve();
+          return;
+        }
       }
+
+      window.requestAnimationFrame(tick);
     };
     window.requestAnimationFrame(tick);
   });
@@ -222,6 +253,11 @@ export async function recordPortraitVideo(
   options.signal?.removeEventListener('abort', abortHandler);
 
   if (recorder.state !== 'inactive') {
+    try {
+      recorder.requestData();
+    } catch {
+      // Ignore if requestData is unsupported in this state
+    }
     recorder.stop();
   }
   await stopped;
