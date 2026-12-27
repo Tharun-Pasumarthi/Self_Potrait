@@ -35,6 +35,11 @@ export function useAnimation(onReplayCanvas?: () => void) {
     manager.setOnSceneChange((nextScene) => {
       audio.playSceneChime(nextScene);
     });
+    audio.setOnStateChange((enabled) => {
+      setUiState((prev) =>
+        prev.soundEnabled === enabled ? prev : { ...prev, soundEnabled: enabled },
+      );
+    });
 
     const onFullscreenChange = () => {
       setUiState((prev) => ({
@@ -138,6 +143,14 @@ export function useAnimation(onReplayCanvas?: () => void) {
     [syncFromSnapshot],
   );
 
+  const setAudioSource = useCallback((source?: string | null) => {
+    audioRef.current.setSource(source);
+  }, []);
+
+  const setAudioErrorHandler = useCallback((cb: (message: string) => void) => {
+    audioRef.current.setOnError(cb);
+  }, []);
+
   return {
     managerRef,
     uiState,
@@ -150,5 +163,7 @@ export function useAnimation(onReplayCanvas?: () => void) {
     toggleSound,
     toggleFullscreen,
     jumpToScene,
+    setAudioSource,
+    setAudioErrorHandler,
   };
 }
