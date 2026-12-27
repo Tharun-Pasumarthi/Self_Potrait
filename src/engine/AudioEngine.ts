@@ -1,18 +1,61 @@
 import { SceneId } from './AnimationManager';
 
+const DEFAULT_AUDIO_SRC = `${import.meta.env.BASE_URL}audio/background-music.mp3`;
+const TARGET_VOLUME = 0.65;
+
 /**
- * Subtle generative Web Audio API ambient soundscape.
- * Disabled by default; activates cleanly only upon user interaction.
+ * Background music engine powered by HTMLAudioElement.
+ * Defaults to /audio/background-music.mp3 and supports custom uploaded
+ * blob URLs or direct https:// audio URLs with smooth fade in/out.
+ * Disabled by default; starts upon user interaction.
  */
 export class AudioEngine {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private oscillators: OscillatorNode[] = [];
-  private lfo: OscillatorNode | null = null;
+  private audio: HTMLAudioElement | null = null;
+  private currentSrc = DEFAULT_AUDIO_SRC;
+  private fadeTimer: number | null = null;
   private enabled = false;
+  private onStateChange?: (enabled: boolean) => void;
+  private onError?: (message: string) => void;
+
+  public setOnStateChange(cb: (enabled: boolean) => void): void {
+    this.onStateChange = cb;
+  }
+
+  public setOnError(cb: (message: string) => void): void {
+    this.onError = cb;
+  }
 
   public isEnabled(): boolean {
     return this.enabled;
+  }
+
+  public getSource(): string {
+    return this.currentSrc;
+  }
+
+  /**
+   * Switches the active soundtrack. Passing empty/undefined restores default.
+   * If sound is currently playing, the new track starts smoothly.
+   */
+  public setSource(source?: string | null): void {
+    const nextSrc = source && source.trim().length > 0 ? source.trim() : DEFAULT_AUDIO_SRC;
+    if (nextSrc === this.currentSrc) return;
+
+    this.currentSrc = nextSrc;
+    this.clearFade();
+
+    if (!this.audio) return;
+
+    const wasEnabled = this.enabled;
+    this.audio.pause();
+    this.audio.src = nextSrc;
+    this.audio.currentTime = 0;
+    this.audio.volume = 0;
+    this.audio.load();
+
+    if (wasEnabled) {
+      this.startPlayback();
+    }
   }
 
   public setEnabled(next: boolean): void {
@@ -20,11 +63,9 @@ export class AudioEngine {
     this.enabled = next;
 
     if (next) {
-      this.startContext();
-    } else if (this.ctx && this.masterGain) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.25);
+      this.startPlayback();
+    } else {
+      this.fadeTo(0, 450, true);
     }
   }
 
@@ -33,103 +74,105 @@ export class AudioEngine {
     return this.enabled;
   }
 
-  private startContext(): void {
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.0001;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 540;
-      filter.Q.value = 0.7;
-
-      filter.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
-
-      const freqs = [174.61, 220.0, 261.63, 329.63, 392.0];
-      freqs.forEach((freq, idx) => {
-        if (!this.ctx) return;
-        const osc = this.ctx.createOscillator();
-        const oscGain = this.ctx.createGain();
-        osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
-        osc.frequency.value = freq;
-        osc.detune.value = (idx - 2) * 3.5;
-
-        oscGain.gain.value = idx < 2 ? 0.14 : 0.07;
-        osc.connect(oscGain);
-        oscGain.connect(filter);
-        osc.start();
-        this.oscillators.push(osc);
+  private ensureAudio(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    if (!this.audio) {
+      const el = new Audio(this.currentSrc);
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = 0;
+      el.addEventListener('error', () => {
+        if (this.currentSrc !== DEFAULT_AUDIO_SRC) {
+          this.onError?.('Custom audio could not be loaded. Switched back to default music.');
+          this.currentSrc = DEFAULT_AUDIO_SRC;
+          el.src = DEFAULT_AUDIO_SRC;
+          el.load();
+          if (this.enabled) {
+            void el.play().then(() => this.fadeTo(TARGET_VOLUME, 700, false)).catch(() => {
+              this.enabled = false;
+              this.onStateChange?.(false);
+            });
+          }
+        }
       });
+      this.audio = el;
+    }
+    return this.audio;
+  }
 
-      this.lfo = this.ctx.createOscillator();
-      const lfoGain = this.ctx.createGain();
-      this.lfo.frequency.value = 0.09;
-      lfoGain.gain.value = 180;
-      this.lfo.connect(lfoGain);
-      lfoGain.connect(filter.frequency);
-      this.lfo.start();
+  private startPlayback(): void {
+    const audio = this.ensureAudio();
+    if (!audio) {
+      this.enabled = false;
+      this.onStateChange?.(false);
+      return;
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-
-    if (this.masterGain) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(0.14, now, 0.7);
+    this.clearFade();
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          if (this.enabled) {
+            this.fadeTo(TARGET_VOLUME, 900, false);
+          } else {
+            audio.pause();
+          }
+        })
+        .catch(() => {
+          this.enabled = false;
+          this.onStateChange?.(false);
+        });
+    } else {
+      this.fadeTo(TARGET_VOLUME, 900, false);
     }
   }
 
-  public playSceneChime(scene: SceneId): void {
-    if (!this.enabled || !this.ctx || !this.masterGain) return;
-    if (scene !== 'portrait') return;
+  private fadeTo(target: number, durationMs: number, pauseAtEnd: boolean): void {
+    const audio = this.audio;
+    if (!audio) return;
 
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
+    this.clearFade();
+    const startVol = audio.volume;
+    const startTime = performance.now();
 
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, now);
+    const step = () => {
+      const elapsed = performance.now() - startTime;
+      const t = Math.min(1, elapsed / Math.max(1, durationMs));
+      audio.volume = Math.max(0, Math.min(1, startVol + (target - startVol) * t));
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.045, now + 0.12);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
+      if (t < 1) {
+        this.fadeTimer = window.setTimeout(step, 24);
+      } else {
+        this.fadeTimer = null;
+        if (pauseAtEnd && !this.enabled) {
+          audio.pause();
+        }
+      }
+    };
 
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 2.5);
+    step();
+  }
+
+  private clearFade(): void {
+    if (this.fadeTimer !== null) {
+      window.clearTimeout(this.fadeTimer);
+      this.fadeTimer = null;
+    }
+  }
+
+  public playSceneChime(_scene: SceneId): void {
+    // Kept as a no-op so no synthetic chime overlaps the music track.
   }
 
   public dispose(): void {
-    for (const osc of this.oscillators) {
-      try {
-        osc.stop();
-      } catch {
-        // Ignore
-      }
+    this.clearFade();
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.currentTime = 0;
+      this.audio.src = '';
+      this.audio = null;
     }
-    this.oscillators = [];
-    if (this.lfo) {
-      try {
-        this.lfo.stop();
-      } catch {
-        // Ignore
-      }
-      this.lfo = null;
-    }
-    if (this.ctx) {
-      void this.ctx.close();
-      this.ctx = null;
-    }
+    this.enabled = false;
   }
 }
