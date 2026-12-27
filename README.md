@@ -40,6 +40,13 @@ All names are managed centrally in `src/data/names.ts` inside `RAW_COMBINED_NAME
   - Generates sequential IDs (`person-001`, `person-002`, ...).
 - `buildParticleNamePool()` guarantees every unique person appears in every formation.
 
+## Creating and Sharing a Portrait
+
+- Select **Create portrait** to upload a JPG, PNG, or WebP image and provide names as lines of text or import a TXT, CSV, or XLSX file.
+- CSV and XLSX files can include a `Name` or `Full Name` column header; otherwise, each row is treated as a name.
+- Select **Share** after creating a portrait to copy or send its link. The link contains a resized image and the names, so no upload service or account is required.
+- Anyone with the link can open the same interactive portrait. Keep in mind that the image and names are embedded in the URL.
+
 ## Deploying to Vercel
 
 ### Option A: Vercel Dashboard (Git)

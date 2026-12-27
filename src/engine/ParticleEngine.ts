@@ -118,7 +118,7 @@ export class ParticleEngine {
   private searchOccurrences: NameOccurrence[] = [];
   private onSearchMatchCount?: (count: number) => void;
 
-  constructor(canvas: HTMLCanvasElement, peopleList: readonly Person[]) {
+  constructor(canvas: HTMLCanvasElement, peopleList: readonly Person[], portraitImage?: string) {
     this.canvas = canvas;
     const context = canvas.getContext('2d', { alpha: true });
     if (!context) {
@@ -127,7 +127,7 @@ export class ParticleEngine {
     this.ctx = context;
     this.people = peopleList;
 
-    void this.portraitBuilder.load().then(() => {
+    void this.portraitBuilder.load(portraitImage).then(() => {
       if (this.width > 0 && this.height > 0) {
         this.refreshPortraitData();
       }
@@ -157,6 +157,12 @@ export class ParticleEngine {
     if (this.width > 0 && this.height > 0) {
       this.refreshPortraitData();
     }
+  }
+
+  public setPortraitImage(source?: string): void {
+    void this.portraitBuilder.load(source).then(() => {
+      if (this.width > 0 && this.height > 0) this.refreshPortraitData();
+    });
   }
 
   public setSearchTarget(

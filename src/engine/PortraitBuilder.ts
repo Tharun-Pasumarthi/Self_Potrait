@@ -68,13 +68,20 @@ export function getPortraitBounds(
 export class PortraitBuilder {
   private pixelSource: PixelSource | null = null;
   private loadingPromise: Promise<void> | null = null;
+  private loadedSource = '';
+  private loadingSource = '';
+  private loadVersion = 0;
   private cached: PortraitRenderData | null = null;
   private cachedKey = '';
 
-  public load(): Promise<void> {
-    if (this.pixelSource) return Promise.resolve();
-    if (this.loadingPromise) return this.loadingPromise;
+  public load(source = portraitUrl): Promise<void> {
+    if (this.pixelSource && this.loadedSource === source) return Promise.resolve();
+    if (this.loadingPromise && this.loadingSource === source) return this.loadingPromise;
 
+    const version = ++this.loadVersion;
+    this.pixelSource = null;
+    this.invalidateCache();
+    this.loadingSource = source;
     this.loadingPromise = new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -86,19 +93,27 @@ export class PortraitBuilder {
         if (ctx) {
           ctx.drawImage(img, 0, 0);
           const imageData = ctx.getImageData(0, 0, off.width, off.height);
-          this.pixelSource = {
-            width: off.width,
-            height: off.height,
-            data: imageData.data,
-          };
+          if (version === this.loadVersion) {
+            this.pixelSource = { width: off.width, height: off.height, data: imageData.data };
+            this.loadedSource = source;
+          }
         }
+        if (version === this.loadVersion) this.finishLoading();
         resolve();
       };
-      img.onerror = () => resolve();
-      img.src = portraitUrl;
+      img.onerror = () => {
+        if (version === this.loadVersion) this.finishLoading();
+        resolve();
+      };
+      img.src = source;
     });
 
     return this.loadingPromise;
+  }
+
+  private finishLoading(): void {
+    this.loadingPromise = null;
+    this.loadingSource = '';
   }
 
   public isReady(): boolean {

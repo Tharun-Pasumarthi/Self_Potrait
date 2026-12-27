@@ -6,6 +6,7 @@ import { useResponsiveCanvas } from '../hooks/useResponsiveCanvas';
 
 interface ParticleCanvasProps {
   people: readonly Person[];
+  portraitImage?: string;
   managerRef: MutableRefObject<AnimationManager>;
   engineRef: MutableRefObject<ParticleEngine | null>;
   onFrameSync: () => void;
@@ -13,6 +14,7 @@ interface ParticleCanvasProps {
 
 export function ParticleCanvas({
   people,
+  portraitImage,
   managerRef,
   engineRef,
   onFrameSync,
@@ -26,7 +28,7 @@ export function ParticleCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const engine = new ParticleEngine(canvas, people);
+    const engine = new ParticleEngine(canvas, people, portraitImage);
     engineRef.current = engine;
     engine.resize(metrics.width, metrics.height, metrics.dpr);
     engine.setReducedMotion(metrics.reducedMotion);
@@ -53,6 +55,10 @@ export function ParticleCanvas({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setPortraitImage(portraitImage);
+  }, [portraitImage, engineRef]);
 
   // Update people list if updated
   useEffect(() => {
