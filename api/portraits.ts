@@ -39,9 +39,9 @@ function sanitizeAudioUrl(value: unknown): string | undefined {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_STORE_ID) {
     return jsonResponse(
-      { error: 'Cloud storage is not configured on this server (missing BLOB_READ_WRITE_TOKEN).' },
+      { error: 'Cloud storage is not configured on this server (missing BLOB_READ_WRITE_TOKEN or BLOB_STORE_ID).' },
       503,
     );
   }
@@ -104,9 +104,15 @@ export async function POST(request: Request): Promise<Response> {
       },
       201,
     );
-  } catch {
+  } catch (error) {
+    console.error('POST /api/portraits failed:', error);
     return jsonResponse(
-      { error: 'Failed to store portrait in Vercel Blob.' },
+      {
+        error:
+          error instanceof Error
+            ? `Failed to store portrait: ${error.message}`
+            : 'Failed to store portrait in Vercel Blob.',
+      },
       500,
     );
   }
