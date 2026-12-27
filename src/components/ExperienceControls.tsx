@@ -1,9 +1,13 @@
 import {
+  Download,
+  Film,
+  LoaderCircle,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -14,10 +18,15 @@ interface ExperienceControlsProps {
   isPaused: boolean;
   soundEnabled: boolean;
   isFullscreen: boolean;
+  isExportingPng: boolean;
+  isRecordingVideo: boolean;
+  recordingProgress: number;
   onTogglePause: () => void;
   onReplay: () => void;
   onToggleSound: () => void;
   onToggleFullscreen: () => void;
+  onExportPng: () => void;
+  onToggleRecordVideo: () => void;
   onJumpToScene: (scene: SceneId) => void;
 }
 
@@ -31,10 +40,15 @@ export function ExperienceControls({
   isPaused,
   soundEnabled,
   isFullscreen,
+  isExportingPng,
+  isRecordingVideo,
+  recordingProgress,
   onTogglePause,
   onReplay,
   onToggleSound,
   onToggleFullscreen,
+  onExportPng,
+  onToggleRecordVideo,
   onJumpToScene,
 }: ExperienceControlsProps) {
   return (
@@ -117,6 +131,46 @@ export function ExperienceControls({
           <Volume2 className="h-3.5 w-3.5" />
         ) : (
           <VolumeX className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      {/* Export high-res PNG */}
+      <button
+        type="button"
+        onClick={onExportPng}
+        disabled={isExportingPng || scene !== 'portrait'}
+        aria-label="Download portrait as PNG"
+        title="Download PNG"
+        className="flex h-8 w-8 items-center justify-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-300/50 disabled:opacity-35"
+      >
+        {isExportingPng ? (
+          <LoaderCircle className="h-3.5 w-3.5 animate-spin text-amber-200" />
+        ) : (
+          <Download className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      {/* Record animation video (.mp4 / .webm) */}
+      <button
+        type="button"
+        onClick={onToggleRecordVideo}
+        aria-label={isRecordingVideo ? 'Stop video recording' : 'Record zoom animation video'}
+        title={isRecordingVideo ? `Recording ${Math.round(recordingProgress * 100)}% (click to cancel)` : 'Export video'}
+        className={`flex h-8 items-center justify-center gap-1 rounded-full px-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-300/50 ${
+          isRecordingVideo
+            ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
+            : 'w-8 px-0 text-white/70 hover:bg-white/10 hover:text-pink-100'
+        }`}
+      >
+        {isRecordingVideo ? (
+          <>
+            <Square className="h-3 w-3 fill-current" />
+            <span className="font-mono text-[10px] tabular-nums">
+              {Math.round(recordingProgress * 100)}%
+            </span>
+          </>
+        ) : (
+          <Film className="h-3.5 w-3.5" />
         )}
       </button>
 
