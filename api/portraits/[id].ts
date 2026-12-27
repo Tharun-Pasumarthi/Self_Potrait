@@ -35,7 +35,7 @@ function extractId(request: Request): string | null {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_STORE_ID) {
     return jsonResponse({ error: 'Cloud storage is not configured.' }, 503);
   }
 
@@ -57,6 +57,7 @@ export async function GET(request: Request): Promise<Response> {
     if (error instanceof BlobNotFoundError) {
       return jsonResponse({ error: 'Portrait not found.' }, 404);
     }
+    console.error('GET /api/portraits/[id] failed:', error);
     return jsonResponse({ error: 'Failed to load portrait.' }, 500);
   }
 }
