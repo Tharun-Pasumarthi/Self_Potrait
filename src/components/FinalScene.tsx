@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { RotateCcw } from 'lucide-react';
-import { computePortraitCamera } from '../engine/ParticleEngine';
+import { RotateCcw, Compass } from 'lucide-react';
+import { FaceRegion } from '../engine/FaceDetector';
+import { DEFAULT_FACE_REGION, computePortraitCamera } from '../engine/ParticleEngine';
 
 interface FinalSceneProps {
   isPortraitScene: boolean;
@@ -8,18 +9,20 @@ interface FinalSceneProps {
   messageVisible: boolean;
   isSearching: boolean;
   searchedName: string | null;
+  nameCount: number;
+  glyphCount: number;
+  faceRegions: FaceRegion[];
+  isFreeExplore: boolean;
+  onResetExplore: () => void;
   onSeekProgress: (progress: number) => void;
   onReplay: () => void;
 }
 
 const PORTRAIT_MILESTONES = [
   { label: 'NAMES', progress: 0.0 },
-  { label: 'PORTRAIT', progress: 0.32 },
-  { label: 'HAIR', progress: 0.5 },
-  { label: 'GLASSES', progress: 0.6 },
-  { label: 'SMILE', progress: 0.7 },
-  { label: 'JACKET', progress: 0.79 },
-  { label: 'FAMILY', progress: 0.94 },
+  { label: 'FACE', progress: 0.42 },
+  { label: 'FULL', progress: 0.84 },
+  { label: 'FAMILY', progress: 0.96 },
 ] as const;
 
 export function FinalScene({
@@ -28,12 +31,33 @@ export function FinalScene({
   messageVisible,
   isSearching,
   searchedName,
+  nameCount,
+  glyphCount,
+  faceRegions,
+  isFreeExplore,
+  onResetExplore,
   onSeekProgress,
   onReplay,
 }: FinalSceneProps) {
   if (!isPortraitScene) return null;
 
-  const cam = computePortraitCamera(buildProgress);
+  const activeFaces = faceRegions.length > 0 ? faceRegions : [DEFAULT_FACE_REGION];
+  const primaryFace = activeFaces[0];
+  const cam = computePortraitCamera(buildProgress, activeFaces);
+  const glyphLabel =
+    glyphCount > 0 ? `${(glyphCount / 1000).toFixed(1)}k chars` : 'building...';
+  const detectorTag =
+    primaryFace.source === 'mediapipe'
+      ? 'ML'
+      : primaryFace.source === 'native'
+        ? 'native'
+        : primaryFace.source === 'heuristic'
+          ? 'auto'
+          : 'center';
+  const faceLabel =
+    activeFaces.length > 1
+      ? `${activeFaces.length} faces (${detectorTag})`
+      : `face: ${detectorTag}`;
 
   return (
     <>
@@ -41,17 +65,37 @@ export function FinalScene({
       <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between px-4 pt-3 font-mono text-[10px] tracking-[0.14em] text-white/50 sm:px-6 sm:pt-4 sm:text-[11px]">
         <div className="hidden flex-col gap-0.5 border-t border-l border-white/15 pt-1.5 pl-2 sm:flex">
           <span className="text-white/75">ONE_UNFORGETTABLE_JOURNEY</span>
-          <span>182 names · 30k+ chars</span>
+          <span>
+            {nameCount} names · {glyphLabel} · {faceLabel}
+          </span>
         </div>
         <div className="ml-auto flex flex-col items-end gap-0.5 border-t border-r border-white/15 pt-1.5 pr-2 text-right">
           <span className="text-pink-200/80">
-            • {isSearching ? `SEARCH · ${searchedName ?? ''}` : cam.stageLabel}
+            • {isSearching
+              ? `SEARCH · ${searchedName ?? ''}`
+              : isFreeExplore
+                ? 'EXPLORE MODE'
+                : cam.stageLabel}
           </span>
           <span className="tabular-nums text-white/70">
-            {isSearching ? '3.8× FOCUS' : `zoom ${cam.zoom.toFixed(1)}×`}
+            {isSearching ? '3.8× FOCUS' : isFreeExplore ? 'pinch · drag' : `zoom ${cam.zoom.toFixed(1)}×`}
           </span>
         </div>
       </div>
+
+      {/* Quick Return-to-Tour pill when user is freely zoomed/panned */}
+      {isFreeExplore && (
+        <div className="pointer-events-auto fixed left-1/2 top-16 z-30 -translate-x-1/2 sm:top-14">
+          <button
+            type="button"
+            onClick={onResetExplore}
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-200/35 bg-[#120e12]/85 px-3.5 py-1.5 text-[10px] font-mono tracking-[0.14em] text-amber-100 uppercase shadow-lg backdrop-blur-md transition-colors hover:border-amber-200/65 hover:bg-[#1e171e]"
+          >
+            <Compass className="h-3 w-3" />
+            Return to tour
+          </button>
+        </div>
+      )}
 
       {/* Sleek Bottom Portrait Timeline Milestones (scroll or click to jump) */}
       <div className="pointer-events-auto fixed inset-x-0 bottom-[64px] z-20 mx-auto flex max-w-xl flex-col items-center px-4 sm:bottom-[76px]">
@@ -80,14 +124,14 @@ export function FinalScene({
         </div>
         {!messageVisible && (
           <p className="mt-1.5 text-[10px] tracking-wider text-white/45">
-            Scroll or hover to explore every woven name
+            Scroll to tour · Pinch, wheel, or double-tap to zoom &amp; drag
           </p>
         )}
       </div>
 
       {/* Final Tribute Reveal once camera pulls back to full portrait */}
       <AnimatePresence>
-        {messageVisible && !isSearching && (
+        {messageVisible && !isSearching && !isFreeExplore && (
           <motion.section
             key="final-scene"
             initial={{ opacity: 0 }}
