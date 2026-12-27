@@ -1,11 +1,23 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ImagePlus, LoaderCircle, Upload, Users, X } from 'lucide-react';
+import { ImagePlus, Link2, LoaderCircle, Music, Pause, Play, Upload, Users, X } from 'lucide-react';
 import { deduplicatePeople, Person } from '../data/names';
+import { sanitizeAudioUrl } from '../engine/PortraitShare';
+
+export interface CustomAudioSelection {
+  file?: File;
+  name?: string;
+  url?: string;
+}
 
 interface PortraitCreatorProps {
   onClose: () => void;
-  onCreate: (people: Person[], image: string) => void;
+  onCreate: (
+    people: Person[],
+    image: string,
+    title?: string,
+    audio?: CustomAudioSelection,
+  ) => void;
 }
 
 function readAsDataUrl(file: File): Promise<string> {
@@ -143,11 +155,93 @@ async function readNamesFile(file: File): Promise<string[]> {
 export function PortraitCreator({ onClose, onCreate }: PortraitCreatorProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const namesInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
   const [image, setImage] = useState('');
   const [imageName, setImageName] = useState('');
   const [namesText, setNamesText] = useState('');
+  const [audioMode, setAudioMode] = useState<'default' | 'file' | 'url'>('default');
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioUrlInput, setAudioUrlInput] = useState('');
+  const [isPreviewing, setIsPreviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const stopPreview = () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.currentTime = 0;
+      previewAudioRef.current = null;
+    }
+    setIsPreviewing(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+      if (previewBlobUrlRef.current) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleAudioFile = (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('audio/')) {
+      setError('Choose an audio file (MP3, WAV, OGG, M4A, or WebM).');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setError('Choose an audio file smaller than 20 MB.');
+      return;
+    }
+    stopPreview();
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+    }
+    previewBlobUrlRef.current = URL.createObjectURL(file);
+    setAudioFile(file);
+    setAudioMode('file');
+    setError('');
+  };
+
+  const toggleAudioPreview = () => {
+    if (isPreviewing) {
+      stopPreview();
+      return;
+    }
+    let src = `${import.meta.env.BASE_URL}audio/background-music.mp3`;
+    if (audioMode === 'file') {
+      if (!previewBlobUrlRef.current) return;
+      src = previewBlobUrlRef.current;
+    } else if (audioMode === 'url') {
+      const safeUrl = sanitizeAudioUrl(audioUrlInput);
+      if (!safeUrl) {
+        setError('Enter a valid http:// or https:// audio URL to preview.');
+        return;
+      }
+      src = safeUrl;
+    }
+
+    const el = new Audio(src);
+    el.volume = 0.6;
+    el.addEventListener('ended', () => setIsPreviewing(false));
+    el.addEventListener('error', () => {
+      setIsPreviewing(false);
+      setError('Could not play that audio source.');
+    });
+    previewAudioRef.current = el;
+    setIsPreviewing(true);
+    void el.play().catch(() => {
+      setIsPreviewing(false);
+      setError('Could not play that audio source.');
+    });
+  };
 
   const handleImage = async (file?: File) => {
     if (!file) return;
@@ -196,7 +290,22 @@ export function PortraitCreator({ onClose, onCreate }: PortraitCreatorProps) {
       setError('Add at least one name.');
       return;
     }
-    onCreate(people, image);
+
+    let customAudio: CustomAudioSelection | undefined;
+    if (audioMode === 'file' && audioFile) {
+      customAudio = { file: audioFile, name: audioFile.name };
+    } else if (audioMode === 'url' && audioUrlInput.trim()) {
+      const safeUrl = sanitizeAudioUrl(audioUrlInput);
+      if (!safeUrl) {
+        setError('Enter a valid http:// or https:// direct audio URL.');
+        return;
+      }
+      customAudio = { url: safeUrl, name: 'Custom URL track' };
+    }
+
+    stopPreview();
+    const cleanTitle = imageName.replace(/\.[^.]+$/, '').trim();
+    onCreate(people, image, cleanTitle || undefined, customAudio);
   };
 
   return (
@@ -305,6 +414,85 @@ export function PortraitCreator({ onClose, onCreate }: PortraitCreatorProps) {
                 <span>{deduplicatePeople(namesText.split(/\r?\n/)).length} unique names</span>
               </div>
             </div>
+          </div>
+
+          <div className="border-t border-white/10 px-5 py-4 sm:px-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-[11px] font-medium tracking-[0.12em] text-white/75 uppercase">
+                <Music className="h-3.5 w-3.5 text-pink-200" /> Soundtrack (optional)
+              </span>
+              <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider">
+                {(['default', 'file', 'url'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      stopPreview();
+                      setAudioMode(mode);
+                      setError('');
+                    }}
+                    className={`rounded px-2.5 py-1 transition-colors ${
+                      audioMode === mode
+                        ? 'bg-pink-200/20 text-pink-100 border border-pink-200/45'
+                        : 'text-white/50 border border-white/10 hover:text-white/80'
+                    }`}
+                  >
+                    {mode === 'default' ? 'Default' : mode === 'file' ? 'Upload' : 'URL'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={toggleAudioPreview}
+                  disabled={audioMode === 'file' && !audioFile}
+                  title={isPreviewing ? 'Stop preview' : 'Preview soundtrack'}
+                  aria-label={isPreviewing ? 'Stop audio preview' : 'Preview audio'}
+                  className="ml-1 flex h-7 w-7 items-center justify-center rounded border border-white/15 text-white/75 transition-colors hover:border-amber-200/50 hover:text-amber-100 disabled:opacity-35"
+                >
+                  {isPreviewing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                </button>
+              </div>
+            </div>
+
+            {audioMode === 'file' && (
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => audioInputRef.current?.click()}
+                  className="inline-flex h-9 items-center gap-2 border border-dashed border-white/25 bg-black/30 px-3 text-xs text-white/80 transition-colors hover:border-pink-200/55"
+                >
+                  <Upload className="h-3.5 w-3.5 text-pink-200" />
+                  <span>{audioFile ? audioFile.name : 'Choose MP3, WAV, OGG, M4A'}</span>
+                </button>
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="sr-only"
+                  onChange={(event) => handleAudioFile(event.target.files?.[0])}
+                />
+                <span className="text-[11px] text-white/40">
+                  Saved in this browser only (use a URL to include music in share links).
+                </span>
+              </div>
+            )}
+
+            {audioMode === 'url' && (
+              <div className="mt-3 flex flex-col gap-1.5">
+                <div className="relative">
+                  <Link2 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/40" />
+                  <input
+                    type="url"
+                    value={audioUrlInput}
+                    onChange={(event) => setAudioUrlInput(event.target.value)}
+                    placeholder="https://example.com/song.mp3"
+                    className="h-9 w-full border border-white/12 bg-black/30 pl-9 pr-3 font-mono text-xs text-white/90 outline-none placeholder:text-white/25 focus:border-pink-200/55"
+                  />
+                </div>
+                <span className="text-[11px] text-white/40">
+                  Direct audio links (.mp3, .wav, .ogg, .m4a) are included in share links too.
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-3 border-t border-white/10 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
