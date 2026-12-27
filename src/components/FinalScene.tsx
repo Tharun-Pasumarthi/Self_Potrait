@@ -118,7 +118,7 @@ export function FinalScene({
         </div>
         <div className="mt-1 h-[2px] w-full overflow-hidden rounded-full bg-white/10">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-pink-400 via-amber-200 to-purple-300 transition-[width] duration-150"
+            className="h-full rounded-full bg-gradient-to-r from-pink-400 via-amber-200 to-purple-300"
             style={{ width: `${Math.round(buildProgress * 100)}%` }}
           />
         </div>
