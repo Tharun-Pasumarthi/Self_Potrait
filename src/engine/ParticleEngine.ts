@@ -535,9 +535,9 @@ export class ParticleEngine {
         ? this.freeFocusNy
         : cam.focusNy;
 
-    const smoothRate = this.reducedMotion
-      ? 1
-      : Math.min(1, dt * (this.freeExplore ? 14 : 7.5));
+    // Frame-rate independent camera damping (no jitter on variable refresh rates)
+    const damp = this.freeExplore ? 15 : 8.5;
+    const smoothRate = this.reducedMotion ? 1 : 1 - Math.exp(-damp * dt);
     this.camZoom = Math.exp(
       Math.log(this.camZoom) +
         (Math.log(targetZoom) - Math.log(this.camZoom)) * smoothRate,
@@ -575,9 +575,10 @@ export class ParticleEngine {
       ctx.fill();
     }
 
-    // Tier 1: Cached HD bitmap (dimmed gently when isolating a searched name)
+    // Tier 1: Cached HD bitmap (>=2.5x DPR stays sharp all the way to ~3.4x zoom,
+    // avoiding 25,000+ per-frame fillText calls during mid-zoom scrolling)
     const hdBaseAlpha =
-      zoom <= 1.75 ? 1 : Math.max(0, 1 - (zoom - 1.75) / 0.7);
+      zoom <= 2.95 ? 1 : Math.max(0, 1 - (zoom - 2.95) / 0.7);
     const searchDim = activeOccurrence ? 0.34 : 1.0;
     if (hdBaseAlpha > 0.01) {
       ctx.save();
@@ -614,40 +615,76 @@ export class ParticleEngine {
         : stageCy + (cam.spotNy * bounds.height - fy) * zoom;
     const spotRadius = this.isCompact ? 95 : 135;
 
-    // Tier 2: Vector LOD glyphs (zoom > 1.65, spotlight, or search highlight)
+    // Tier 2: Vector LOD glyphs (only crossfades in once zoomed past 2.8x, or inside tight spotlight)
     const vectorAlpha =
-      zoom <= 1.65 ? 0 : Math.min(1, (zoom - 1.65) / 0.65);
+      zoom <= 2.8 ? 0 : Math.min(1, (zoom - 2.8) / 0.65);
 
     let closestPersonIdx = -1;
     let closestDistSq = Infinity;
 
     if (vectorAlpha > 0.01 || spotActive) {
-      const marginPx = 60;
-      const minNy = Math.max(
+      const marginPx = 56;
+      const viewMinNy = Math.max(
         0,
-        (fy + (-marginPx - stageCy) / zoom) / bounds.height - 0.02,
+        (fy + (-marginPx - stageCy) / zoom) / bounds.height - 0.015,
       );
-      const maxNy = Math.min(
+      const viewMaxNy = Math.min(
         1,
-        (fy + (this.height + marginPx - stageCy) / zoom) / bounds.height + 0.02,
+        (fy + (this.height + marginPx - stageCy) / zoom) / bounds.height + 0.015,
       );
-      const minNx = Math.max(
+      const viewMinNx = Math.max(
         0,
-        (fx + (-marginPx - stageCx) / zoom) / bounds.width - 0.03,
+        (fx + (-marginPx - stageCx) / zoom) / bounds.width - 0.02,
       );
-      const maxNx = Math.min(
+      const viewMaxNx = Math.min(
         1,
-        (fx + (this.width + marginPx - stageCx) / zoom) / bounds.width + 0.03,
+        (fx + (this.width + marginPx - stageCx) / zoom) / bounds.width + 0.02,
       );
+
+      // When vector layer is off (wide/mid zoom), tightly cull to the spotlight circle
+      // so hovering/scrolling checks ~600 glyphs instead of all 25,000+!
+      const spotOnlyMode = vectorAlpha <= 0.01 && !activeOccurrence;
+      const cullRadiusPx = spotRadius + 16;
+      const minNy = spotOnlyMode
+        ? Math.max(
+            viewMinNy,
+            (fy + (spotSy - cullRadiusPx - stageCy) / zoom) / bounds.height - 0.01,
+          )
+        : viewMinNy;
+      const maxNy = spotOnlyMode
+        ? Math.min(
+            viewMaxNy,
+            (fy + (spotSy + cullRadiusPx - stageCy) / zoom) / bounds.height + 0.01,
+          )
+        : viewMaxNy;
+      const minNx = spotOnlyMode
+        ? Math.max(
+            viewMinNx,
+            (fx + (spotSx - cullRadiusPx - stageCx) / zoom) / bounds.width - 0.015,
+          )
+        : viewMinNx;
+      const maxNx = spotOnlyMode
+        ? Math.min(
+            viewMaxNx,
+            (fx + (spotSx + cullRadiusPx - stageCx) / zoom) / bounds.width + 0.015,
+          )
+        : viewMaxNx;
 
       const startIdx = this.findFirstGlyphRow(glyphs, minNy);
       const fontPx = glyphs.fontSizeNorm * bounds.height * zoom;
       const macroBlend = Math.min(1, Math.max(0, (zoom - 4.5) / 8.0));
+      const spotRadiusSq = spotRadius * spotRadius;
+      const elapsed = snapshot.totalElapsed;
+      const invBoundsW = bounds.width;
+      const invBoundsH = bounds.height;
 
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.font = `700 ${Math.min(160, fontPx).toFixed(1)}px "Plus Jakarta Sans", sans-serif`;
+
+      let lastFillStyle = '';
+      let lastAlpha = -1;
 
       for (let k = startIdx; k < glyphs.count; k++) {
         const ny = glyphs.ny[k];
@@ -655,8 +692,8 @@ export class ParticleEngine {
         const nx = glyphs.nx[k];
         if (nx < minNx || nx > maxNx) continue;
 
-        let sx = stageCx + (nx * bounds.width - fx) * zoom;
-        let sy = stageCy + (ny * bounds.height - fy) * zoom;
+        let sx = stageCx + (nx * invBoundsW - fx) * zoom;
+        let sy = stageCy + (ny * invBoundsH - fy) * zoom;
 
         const isMatchedGlyph =
           activeOccurrence !== null &&
@@ -675,18 +712,18 @@ export class ParticleEngine {
             closestDistSq = distSq;
             closestPersonIdx = glyphs.personIndices[k];
           }
-          if (distSq < spotRadius * spotRadius) {
+          if (distSq < spotRadiusSq) {
             const dNorm = 1 - Math.sqrt(distSq) / spotRadius;
             spotBoost = dNorm * dNorm;
             if (!this.reducedMotion) {
-              sy -= spotBoost * (3.2 + Math.sin(snapshot.totalElapsed * 3.2 + nx * 18) * 2.0);
-              sx += Math.cos(snapshot.totalElapsed * 2.4 + ny * 16) * spotBoost * 1.5;
+              sy -= spotBoost * (3.2 + Math.sin(elapsed * 3.2 + nx * 18) * 2.0);
+              sx += Math.cos(elapsed * 2.4 + ny * 16) * spotBoost * 1.5;
             }
           }
         }
 
         if (isMatchedGlyph && !this.reducedMotion) {
-          sy -= 2.2 + Math.sin(snapshot.totalElapsed * 3.0) * 1.5;
+          sy -= 2.2 + Math.sin(elapsed * 3.0) * 1.5;
         }
 
         if (
@@ -703,13 +740,18 @@ export class ParticleEngine {
         const b0 = glyphs.b[k];
         const a0 = glyphs.a[k] / 255;
 
-        const pal = MACRO_PALETTE[glyphs.personIndices[k] % MACRO_PALETTE.length];
-        let rr = Math.round(r0 + (pal[0] - r0) * macroBlend);
-        let gg = Math.round(g0 + (pal[1] - g0) * macroBlend);
-        let bb = Math.round(b0 + (pal[2] - b0) * macroBlend);
+        let rr = r0;
+        let gg = g0;
+        let bb = b0;
+
+        if (macroBlend > 0.01) {
+          const pal = MACRO_PALETTE[glyphs.personIndices[k] % MACRO_PALETTE.length];
+          rr = Math.round(r0 + (pal[0] - r0) * macroBlend);
+          gg = Math.round(g0 + (pal[1] - g0) * macroBlend);
+          bb = Math.round(b0 + (pal[2] - b0) * macroBlend);
+        }
 
         if (isMatchedGlyph) {
-          // Radiant champagne-gold highlight for searched name
           rr = 255;
           gg = 228;
           bb = 158;
@@ -719,7 +761,7 @@ export class ParticleEngine {
           bb = Math.min(255, Math.round(bb + (215 - bb) * spotBoost * 0.5));
         }
 
-        const baseAlpha = activeOccurrence
+        const rawAlpha = activeOccurrence
           ? isMatchedGlyph
             ? 1.0
             : isSamePerson
@@ -727,10 +769,19 @@ export class ParticleEngine {
               : vectorAlpha * a0 * 0.34
           : Math.max(vectorAlpha * a0, spotBoost * 0.95);
 
-        if (baseAlpha < 0.02) continue;
+        if (rawAlpha < 0.02) continue;
+        const finalAlpha = Math.min(1, Math.round(rawAlpha * 25) / 25);
 
-        ctx.globalAlpha = Math.min(1, baseAlpha);
-        ctx.fillStyle = `rgb(${rr}, ${gg}, ${bb})`;
+        if (finalAlpha !== lastAlpha) {
+          ctx.globalAlpha = finalAlpha;
+          lastAlpha = finalAlpha;
+        }
+
+        const style = `rgb(${rr},${gg},${bb})`;
+        if (style !== lastFillStyle) {
+          ctx.fillStyle = style;
+          lastFillStyle = style;
+        }
         ctx.fillText(glyphs.chars[k], sx, sy);
       }
 
@@ -799,6 +850,24 @@ export class ParticleEngine {
       fadeGrad.addColorStop(1, 'rgba(5, 5, 5, 0.94)');
       ctx.fillStyle = fadeGrad;
       ctx.fillRect(bounds.x - 16, fadeY, bounds.width + 32, fadeH + 14);
+    }
+
+    // Bake the closing tribute caption directly onto the canvas during video export
+    // (DOM overlays are not captured by canvas.captureStream()).
+    if (this.recordingMode && snapshot.portraitBuildProgress >= 0.86) {
+      const capAlpha = Math.min(1, (snapshot.portraitBuildProgress - 0.86) / 0.1);
+      ctx.save();
+      ctx.globalAlpha = capAlpha;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const capY = Math.min(this.height - 62, bounds.y + bounds.height + 28);
+      ctx.fillStyle = 'rgba(245, 208, 138, 0.94)';
+      ctx.font = `italic 300 ${this.isCompact ? 17 : 22}px "Cormorant Garamond", Georgia, serif`;
+      ctx.fillText('Every memory, woven into one.', this.width * 0.5, capY);
+      ctx.fillStyle = 'rgba(255, 248, 242, 0.9)';
+      ctx.font = `400 ${this.isCompact ? 22 : 30}px "Cormorant Garamond", Georgia, serif`;
+      ctx.fillText('One unforgettable journey', this.width * 0.5, capY + (this.isCompact ? 24 : 30));
+      ctx.restore();
     }
 
     ctx.restore();
