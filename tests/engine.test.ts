@@ -19,6 +19,10 @@ import {
   detectFacesFromPixels,
 } from '../src/engine/FaceDetector.ts';
 import {
+  buildCloudPortraitUrl,
+  readCloudPortraitId,
+} from '../src/engine/PortraitCloud.ts';
+import {
   createPortraitShareUrl,
   isLocalhostUrl,
   readSavedPortraitId,
@@ -298,4 +302,13 @@ test('PortraitShare compresses v2 share URLs and reads legacy v1 links', () => {
   );
   const decodedWithAudio = readSharedPortrait(new URL(shareWithAudio).hash);
   assert.equal(decodedWithAudio?.audioUrl, 'https://cdn.example.com/song.mp3');
+
+  // Cloud short link (?p=<id>) parsing & generation
+  assert.equal(readCloudPortraitId('?p=k7P2m9Qx'), 'k7P2m9Qx');
+  assert.equal(readCloudPortraitId('?p=../bad'), null);
+  assert.equal(readCloudPortraitId(''), null);
+  assert.equal(
+    buildCloudPortraitUrl('k7P2m9Qx', 'https://self-potrait.vercel.app/#saved=old'),
+    'https://self-potrait.vercel.app/?p=k7P2m9Qx',
+  );
 });
