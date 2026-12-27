@@ -1,12 +1,13 @@
 import portraitUrl from '../assets/portrait-cutout.png';
 import { Person, createSeededRng } from '../data/names';
+import { FaceRegion, detectFaces } from './FaceDetector';
 import {
   NameOccurrence,
   PortraitGlyphs,
   findNameOccurrences,
 } from './PortraitSearch';
 
-export type { NameOccurrence, PortraitGlyphs };
+export type { FaceRegion, NameOccurrence, PortraitGlyphs };
 export { findNameOccurrences };
 
 export interface PortraitSlot {
@@ -25,6 +26,8 @@ export interface PortraitRenderData {
   renderDpr: number;
   slots: PortraitSlot[];
   glyphs: PortraitGlyphs;
+  face: FaceRegion;
+  faces: FaceRegion[];
   bounds: { x: number; y: number; width: number; height: number };
 }
 
@@ -67,6 +70,16 @@ export function getPortraitBounds(
  */
 export class PortraitBuilder {
   private pixelSource: PixelSource | null = null;
+  private detectedFaces: FaceRegion[] = [
+    {
+      cx: 0.5,
+      cy: 0.34,
+      width: 0.24,
+      height: 0.28,
+      confidence: 0.15,
+      source: 'fallback',
+    },
+  ];
   private loadingPromise: Promise<void> | null = null;
   private loadedSource = '';
   private loadingSource = '';
@@ -86,20 +99,25 @@ export class PortraitBuilder {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        const off = document.createElement('canvas');
-        off.width = img.naturalWidth || 340;
-        off.height = img.naturalHeight || 349;
-        const ctx = off.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0);
-          const imageData = ctx.getImageData(0, 0, off.width, off.height);
-          if (version === this.loadVersion) {
-            this.pixelSource = { width: off.width, height: off.height, data: imageData.data };
-            this.loadedSource = source;
+        void (async () => {
+          const off = document.createElement('canvas');
+          off.width = img.naturalWidth || 340;
+          off.height = img.naturalHeight || 349;
+          const ctx = off.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0);
+            const imageData = ctx.getImageData(0, 0, off.width, off.height);
+            const pixelBuffer = { width: off.width, height: off.height, data: imageData.data };
+            const faces = await detectFaces(img, pixelBuffer, 5);
+            if (version === this.loadVersion) {
+              this.pixelSource = pixelBuffer;
+              this.detectedFaces = faces;
+              this.loadedSource = source;
+            }
           }
-        }
-        if (version === this.loadVersion) this.finishLoading();
-        resolve();
+          if (version === this.loadVersion) this.finishLoading();
+          resolve();
+        })();
       };
       img.onerror = () => {
         if (version === this.loadVersion) this.finishLoading();
@@ -109,6 +127,14 @@ export class PortraitBuilder {
     });
 
     return this.loadingPromise;
+  }
+
+  public getFace(): FaceRegion {
+    return this.detectedFaces[0];
+  }
+
+  public getFaces(): FaceRegion[] {
+    return this.detectedFaces;
   }
 
   private finishLoading(): void {
@@ -150,10 +176,20 @@ export class PortraitBuilder {
       renderDpr,
       people,
       viewportW < 640,
+      this.loadedSource === portraitUrl,
+      this.detectedFaces,
     );
     const slots = this.sampleSilhouetteSlots(src, bounds, slotCount);
 
-    this.cached = { canvas, renderDpr, slots, glyphs, bounds };
+    this.cached = {
+      canvas,
+      renderDpr,
+      slots,
+      glyphs,
+      face: this.detectedFaces[0],
+      faces: this.detectedFaces,
+      bounds,
+    };
     this.cachedKey = key;
     return this.cached;
   }
@@ -183,12 +219,33 @@ export class PortraitBuilder {
     return { r, g, b, a, lum, edge };
   }
 
+  private estimateRegionLuminance(src: PixelSource, face: FaceRegion): number {
+    let sum = 0;
+    let count = 0;
+    const steps = 6;
+    for (let iy = 0; iy < steps; iy++) {
+      const ny = face.cy + ((iy + 0.5) / steps - 0.5) * face.height * 0.72;
+      for (let ix = 0; ix < steps; ix++) {
+        const nx = face.cx + ((ix + 0.5) / steps - 0.5) * face.width * 0.72;
+        if (nx < 0 || nx > 1 || ny < 0 || ny > 1) continue;
+        const s = this.samplePixel(src, nx, ny);
+        if (s.a >= 0.4) {
+          sum += s.lum;
+          count++;
+        }
+      }
+    }
+    return count > 0 ? sum / count : 0.4;
+  }
+
   private buildPortraitData(
     src: PixelSource,
     bounds: { x: number; y: number; width: number; height: number },
     renderDpr: number,
     people: readonly Person[],
     isCompact: boolean,
+    isDefaultPortrait: boolean,
+    faces: readonly FaceRegion[],
   ): { canvas: HTMLCanvasElement; glyphs: PortraitGlyphs } {
     const pixelW = Math.max(1, Math.round(bounds.width * renderDpr));
     const pixelH = Math.max(1, Math.round(bounds.height * renderDpr));
@@ -256,6 +313,20 @@ export class PortraitBuilder {
     const gChars: string[] = [];
     const gPersonIdx: number[] = [];
 
+    // Estimate brightness per detected face so backlit/shadowed faces in solo
+    // or group photos get natural fill light without blowing out bright faces.
+    const faceFillSpecs = faces.map((face) => {
+      const avgLum = this.estimateRegionLuminance(src, face);
+      const fillNeeded = Math.max(0, Math.min(1, (0.54 - avgLum) / 0.36));
+      return {
+        cx: face.cx,
+        cy: face.cy,
+        rx: Math.max(0.11, face.width * 0.85),
+        ry: Math.max(0.13, face.height * 0.92),
+        fillNeeded,
+      };
+    });
+
     let cursor = 0;
 
     for (let row = 0; row < totalRows; row++) {
@@ -276,24 +347,56 @@ export class PortraitBuilder {
           if (nx >= 0 && nx <= 1) {
             const px = this.samplePixel(src, nx, ny);
             const skipWaterSpot =
-              px.b - px.r > 14 && nx < 0.25 && ny > 0.4 && ny < 0.65;
+              isDefaultPortrait &&
+              px.b - px.r > 14 &&
+              nx < 0.25 &&
+              ny > 0.4 &&
+              ny < 0.65;
 
             if (px.a >= 0.14 && !skipWaterSpot) {
-              const isDark = px.lum < 0.22;
+              // Option 1: Smooth global shadow lift (no harsh cliff at lum=0.22)
+              const shadowFactor = Math.pow(1 - px.lum, 2.2);
               const maxChan = Math.max(1, px.r, px.g, px.b);
-              const desiredGain = isDark ? 0.98 : 1.16;
+
+              // Option 2: Soft local elliptical fill light across all detected faces
+              let faceMask = 0;
+              for (const spec of faceFillSpecs) {
+                if (spec.fillNeeded <= 0.02) continue;
+                const fDist = Math.hypot(
+                  (nx - spec.cx) / spec.rx,
+                  (ny - spec.cy) / spec.ry,
+                );
+                if (fDist < 1.35) {
+                  const candidate = Math.pow(1 - fDist / 1.35, 1.55) * spec.fillNeeded;
+                  if (candidate > faceMask) faceMask = candidate;
+                }
+              }
+
+              // Keep deep blacks (e.g., sunglasses) anchored while lifting shadowed skin/midtones
+              const skinLiftMask = Math.min(1, Math.max(0, (px.lum - 0.05) / 0.16));
+              const localFill = faceMask * (0.35 + 0.65 * skinLiftMask);
+
+              const desiredGain =
+                1.08 + shadowFactor * 0.56 + localFill * 0.58;
               const safeGain = Math.min(desiredGain, 255 / maxChan);
-              const boost = isDark ? 16 + px.edge * 22 : 4 + px.edge * 16;
+              const baseBoost =
+                6 + shadowFactor * 22 + px.edge * 18 + localFill * 26;
 
-              const rr = Math.min(255, Math.round(px.r * safeGain + boost));
-              const gg = Math.min(255, Math.round(px.g * safeGain + boost * 0.94));
-              const bb = Math.min(255, Math.round(px.b * safeGain + boost * 0.98));
+              const rr = Math.min(255, Math.round(px.r * safeGain + baseBoost * 1.03));
+              const gg = Math.min(255, Math.round(px.g * safeGain + baseBoost * 0.96));
+              const bb = Math.min(255, Math.round(px.b * safeGain + baseBoost * 0.92));
 
-              const tone = Math.pow(px.lum, 0.78);
-              const alpha = Math.min(1, px.a * (0.48 + tone * 0.52));
+              // Higher opacity floor so shadowed face glyphs stay solid against #050505
+              const tone = Math.pow(px.lum, 0.72);
+              const alpha = Math.min(
+                1,
+                px.a * (0.72 + tone * 0.28 + localFill * 0.18),
+              );
 
               if (tCtx) {
-                tCtx.font = !isDark || px.edge > 0.3 ? fontHeavy : fontMid;
+                tCtx.font = px.lum >= 0.08 || px.edge > 0.2 || localFill > 0.12
+                  ? fontHeavy
+                  : fontMid;
                 tCtx.fillStyle = `rgba(${rr}, ${gg}, ${bb}, ${alpha.toFixed(3)})`;
                 tCtx.fillText(ch, localX, localY);
               }
