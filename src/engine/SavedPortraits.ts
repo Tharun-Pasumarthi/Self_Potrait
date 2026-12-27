@@ -7,6 +7,7 @@ export interface SavedPortraitRecord {
   image: string;
   people: Person[];
   shareUrl: string;
+  cloudId?: string;
   audioName?: string;
   audioUrl?: string;
   hasLocalAudio?: boolean;
