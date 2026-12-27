@@ -84,9 +84,12 @@ export class AnimationManager {
       }
     }
 
-    this.portraitSmooth +=
-      (this.portraitTarget - this.portraitSmooth) *
-      Math.min(1, clampedDt * 8.5);
+    // Frame-rate independent exponential smoothing for silky scrubbing
+    const alpha = 1 - Math.exp(-9.5 * clampedDt);
+    this.portraitSmooth += (this.portraitTarget - this.portraitSmooth) * alpha;
+    if (Math.abs(this.portraitTarget - this.portraitSmooth) < 0.0005) {
+      this.portraitSmooth = this.portraitTarget;
+    }
 
     return this.getSnapshot();
   }
