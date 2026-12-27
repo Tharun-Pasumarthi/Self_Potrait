@@ -10,6 +10,12 @@ import {
   saveAudioBlob,
 } from './engine/AudioStorage';
 import {
+  buildCloudPortraitUrl,
+  fetchPortraitFromCloud,
+  publishPortraitToCloud,
+  readCloudPortraitId,
+} from './engine/PortraitCloud';
+import {
   copyTextSafely,
   createOptimizedShareUrl,
   readSavedPortraitId,
@@ -102,7 +108,14 @@ export function App() {
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const [recordingProgress, setRecordingProgress] = useState(0);
-  const [qrTarget, setQrTarget] = useState<{ title: string; url: string } | null>(null);
+  const [qrTarget, setQrTarget] = useState<{
+    title: string;
+    url: string;
+    image: string;
+    people: Person[];
+    audioUrl?: string;
+    savedId?: string | null;
+  } | null>(null);
   const recordingAbortRef = useRef<AbortController | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchDistRef = useRef<number | null>(null);
@@ -181,6 +194,60 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Load shared portrait from Vercel Blob when URL contains ?p=<id>
+  useEffect(() => {
+    const cloudId = readCloudPortraitId(window.location.search);
+    if (!cloudId) return;
+
+    let cancelled = false;
+    setShareMessage('Loading shared portrait...');
+    void fetchPortraitFromCloud(cloudId).then((record) => {
+      if (cancelled) return;
+      if (!record) {
+        setShareMessage('Shared portrait not found.');
+        return;
+      }
+
+      const shortUrl = buildCloudPortraitUrl(record.id);
+      setPeople(record.people);
+      setPortraitImage(record.image);
+      setIsCustomPortrait(true);
+      setActiveShareUrl(shortUrl);
+      setActiveAudioUrl(record.audioUrl);
+      setFaceRegions([]);
+      setGlyphCount(0);
+      setSelectedPersonIdx(null);
+      setOccurrenceIndex(0);
+      setOccurrenceCount(0);
+      engineRef.current?.setSearchTarget(null);
+      void applyRecordAudio({ id: null, audioUrl: record.audioUrl, hasLocalAudio: false });
+
+      // Cache locally in Saved for convenient reuse & QR access
+      const localId = `cloud-${record.id}`;
+      const saved = savePortraitRecord({
+        id: localId,
+        cloudId: record.id,
+        title: record.title ?? `Shared portrait · ${record.id}`,
+        createdAt: Date.now(),
+        image: record.image,
+        people: record.people,
+        shareUrl: shortUrl,
+        audioUrl: record.audioUrl,
+        audioName: record.audioUrl ? 'Custom audio URL' : undefined,
+      });
+      setSavedRecords(saved.records);
+      if (saved.saved) setActiveSavedId(localId);
+
+      replay(true);
+      setShareMessage(record.title ? `Opened "${record.title}"` : 'Shared portrait loaded');
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const applyUrlHashSafely = useCallback((urlOrHash: string, fallbackId?: string) => {
     try {
       window.history.replaceState(null, '', urlOrHash);
@@ -232,16 +299,29 @@ export function App() {
 
       void (async () => {
         try {
-          const share = await createOptimizedShareUrl(
-            image,
-            nextPeople,
-            undefined,
-            audio?.url,
-          );
-          const id = generateSavedPortraitId();
           const defaultTitle =
             title ||
             `Portrait · ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+
+          // 1. Try publishing to Vercel Blob for a short unique ?p=<id> link & scannable QR
+          const cloud = await publishPortraitToCloud({
+            image,
+            people: nextPeople,
+            title: defaultTitle,
+            audioUrl: audio?.url,
+          });
+
+          // 2. Fallback to compressed inline #portrait= hash if cloud isn't configured (e.g. local dev)
+          const share = cloud
+            ? {
+                url: cloud.url,
+                length: cloud.url.length,
+                compressed: true,
+                isLocalhost: window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1',
+              }
+            : await createOptimizedShareUrl(image, nextPeople, undefined, audio?.url);
+
+          const id = cloud ? `cloud-${cloud.id}` : generateSavedPortraitId();
 
           let hasLocalAudio = false;
           if (audio?.file) {
@@ -250,6 +330,7 @@ export function App() {
 
           const saved = savePortraitRecord({
             id,
+            cloudId: cloud?.id,
             title: defaultTitle,
             createdAt: Date.now(),
             image,
@@ -263,8 +344,10 @@ export function App() {
           setActiveSavedId(saved.saved ? id : null);
           setActiveShareUrl(share.url);
 
-          // Keep browser URL clean & short for local refresh when saved; otherwise store full hash
-          if (saved.saved) {
+          // Use the clean short ?p=<id> URL whenever available!
+          if (cloud) {
+            applyUrlHashSafely(cloud.url);
+          } else if (saved.saved) {
             applyUrlHashSafely(`#saved=${id}`);
           } else if (share.url.length <= 64_000) {
             applyUrlHashSafely(share.url);
@@ -272,10 +355,12 @@ export function App() {
 
           if (!saved.saved && saved.error) {
             setShareMessage(`Link ready (not saved: ${saved.error})`);
+          } else if (cloud) {
+            setShareMessage('Unique link & QR code ready');
           } else if (audio?.file && !hasLocalAudio) {
             setShareMessage('Portrait saved (audio kept for this session)');
           } else if (share.isLocalhost) {
-            setShareMessage('Saved · link works on localhost only');
+            setShareMessage('Saved · deploy to Vercel for unique QR links');
           } else {
             setShareMessage('Portrait saved & link ready');
           }
@@ -500,10 +585,13 @@ export function App() {
         ? savedRecords.find((r) => r.id === activeSavedId)
         : undefined;
       const result = await recordPortraitVideo(engine.getCanvas(), {
-        durationMs: 14_500,
+        durationMs: 16_000,
+        endHoldMs: 1_800,
+        maxDurationMs: 45_000,
         fps: 30,
         title: currentRecord?.title ?? 'one-unforgettable-journey',
         signal: controller.signal,
+        getProgress: () => managerRef.current.getSnapshot().portraitBuildProgress,
         onProgress: setRecordingProgress,
       });
       setShareMessage(`Video saved (${Math.round(result.sizeBytes / 1024)} KB)`);
@@ -522,6 +610,7 @@ export function App() {
   }, [activeSavedId, isRecordingVideo, replay, savedRecords]);
 
   const handleShowActiveQr = useCallback(() => {
+    if (!portraitImage) return;
     const currentRecord = activeSavedId
       ? savedRecords.find((r) => r.id === activeSavedId)
       : undefined;
@@ -529,8 +618,42 @@ export function App() {
     setQrTarget({
       title: currentRecord?.title ?? 'One unforgettable journey',
       url,
+      image: portraitImage,
+      people,
+      audioUrl: activeAudioUrl,
+      savedId: activeSavedId,
     });
-  }, [activeSavedId, activeShareUrl, savedRecords]);
+  }, [activeAudioUrl, activeSavedId, activeShareUrl, people, portraitImage, savedRecords]);
+
+  const handleUpgradeQrToCloudLink = useCallback(async (): Promise<string | null> => {
+    if (!qrTarget) return null;
+    const cloud = await publishPortraitToCloud({
+      image: qrTarget.image,
+      people: qrTarget.people,
+      title: qrTarget.title,
+      audioUrl: qrTarget.audioUrl,
+    });
+    if (!cloud) return null;
+
+    // Persist the short unique URL back into the saved record & active state
+    if (qrTarget.savedId) {
+      const existing = getSavedPortrait(qrTarget.savedId);
+      if (existing) {
+        const updated = savePortraitRecord({
+          ...existing,
+          cloudId: cloud.id,
+          shareUrl: cloud.url,
+        });
+        setSavedRecords(updated.records);
+      }
+    }
+    if (qrTarget.savedId === activeSavedId) {
+      setActiveShareUrl(cloud.url);
+      applyUrlHashSafely(cloud.url);
+    }
+    setQrTarget((prev) => (prev ? { ...prev, url: cloud.url } : prev));
+    return cloud.url;
+  }, [activeSavedId, applyUrlHashSafely, qrTarget]);
 
   const handleResetExplore = useCallback(() => {
     engineRef.current?.exitFreeExplore();
@@ -760,7 +883,16 @@ export function App() {
           activeId={activeSavedId}
           onClose={() => setIsSavedOpen(false)}
           onOpen={handleOpenSavedPortrait}
-          onShowQr={(record) => setQrTarget({ title: record.title, url: record.shareUrl })}
+          onShowQr={(record) =>
+            setQrTarget({
+              title: record.title,
+              url: record.shareUrl,
+              image: record.image,
+              people: record.people,
+              audioUrl: record.audioUrl,
+              savedId: record.id,
+            })
+          }
           onDelete={handleDeleteSavedPortrait}
         />
       )}
@@ -769,6 +901,7 @@ export function App() {
         <QrCodeModal
           title={qrTarget.title}
           url={qrTarget.url}
+          onUpgradeToCloudLink={handleUpgradeQrToCloudLink}
           onClose={() => setQrTarget(null)}
         />
       )}
